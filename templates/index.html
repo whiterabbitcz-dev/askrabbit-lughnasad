@@ -278,7 +278,8 @@ function renderMessages() {
 function esc(s) {
   const d = document.createElement('div');
   d.textContent = s || '';
-  return d.innerHTML;
+  // uvozovky se escapují taky: výstup jde do atributu href v linkify()
+  return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 async function send() {

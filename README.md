@@ -117,3 +117,22 @@ Done. The widget auto-loads branding from the bot's config.
 | Google Sheets API | Free |
 | Google Cloud (SA) | Free |
 | Railway | Starter free / $5/mo production |
+
+## Bezpečnost (hardening.py)
+
+Sdílené pojistky chatbota jsou v `hardening.py` (stejný soubor ve všech kopiích šablony). Nastavují se proměnnými
+prostředí, výchozí hodnoty jsou bezpečné:
+
+| Proměnná | Výchozí | Význam |
+|---|---|---|
+| `ADMIN_PASSWORD` | prázdné | Prázdné = `/admin`, `/admin/api` a `/kb/*` vypnuté (404). Žádné výchozí heslo. Klíč jde i hlavičkou `X-Admin-Key` (v adrese ho hosting zapisuje do záznamů). 10 špatných pokusů za 15 minut z IP = zámek. |
+| `RATE_LIMIT` | 15 | Zpráv za minutu z jedné IP. |
+| `GLOBAL_RATE_LIMIT` | 120 | Zpráv za minutu celkem. |
+| `DAILY_MAX_REQUESTS` | 3000 | Zpráv za den celkem (strop nákladů na API), po něm 503 do půlnoci UTC. |
+| `MAX_MESSAGES` / `MAX_USER_CHARS` | 30 / 2000 | Délka historie a zprávy tazatele. Jiné role než user/assistant a ne-textový obsah se zahodí. |
+| `TRUSTED_PROXY_HOPS` | 1 | Kolik proxy před službou. IP se bere z `X-Forwarded-For` zprava (hodnotu od klienta nelze podvrhnout). 0 = jen adresa spojení. |
+| `PROXY_KEY` | prázdné | Volitelně: server webu pošle `X-Proxy-Key` a `X-Visitor-Ip`, limit pak běží na návštěvníka, ne na server webu. |
+| `ALLOWED_ORIGINS` | `website_url` z config.json | CORS, čárkou oddělené originy. Widget běží v iframe na adrese bota a CORS nepotřebuje. |
+| `LOG_RETENTION_DAYS` / `LOG_SALT` | 90 / ADMIN_PASSWORD | Mazání starých logů a sůl otisku IP. |
+
+Limity žijí v paměti procesu: služba musí běžet jako dlouhodobý kontejner (Railway / Docker), ne serverless.
