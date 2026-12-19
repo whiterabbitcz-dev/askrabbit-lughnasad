@@ -24,6 +24,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import hardening as hd
+import gauth
 import asyncio
 
 import anthropic
@@ -48,7 +49,6 @@ DISCLAIMER = CFG["disclaimer"]
 # ─── ENV VARS ─────────────────────────────────────────────────────────
 
 API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")  # prázdné = admin vypnutý, žádné výchozí heslo (hardening.py)
 SHEET_ID = os.getenv("GOOGLE_SHEET_ID", "")
 SA_PATH = os.getenv("GOOGLE_SA_JSON", "service-account.json")
 SA_CONTENT = os.getenv("GOOGLE_SA_JSON_CONTENT", "")
@@ -214,13 +214,14 @@ def log_local(sid, lang, source, q, a, ip, flagged):
 # ─── APP ──────────────────────────────────────────────────────────────
 
 app = FastAPI(title=f"{BOT['name']} API", docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(gauth.router)
 app.middleware("http")(hd.body_limit)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=hd.allowed_origins(CFG),  # web klienta (website_url) nebo ALLOWED_ORIGINS
     allow_methods=["POST", "GET", "OPTIONS"],
-    allow_headers=["Content-Type", "X-Admin-Key"],
+    allow_headers=["Content-Type"],
 )
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -335,8 +336,8 @@ async def chat(req: ChatReq, request: Request):
 
 
 @app.post("/kb/sync")
-async def force_sync(request: Request, p: str = Query("")):
-    hd.admin_check(request, p)
+async def force_sync(request: Request):
+    gauth.admin_check(request)
     try:
         n = await asyncio.to_thread(run_kb_sync)
     except Exception as e:
@@ -346,8 +347,8 @@ async def force_sync(request: Request, p: str = Query("")):
 
 
 @app.post("/kb/refresh")
-async def force_refresh(request: Request, p: str = Query("")):
-    hd.admin_check(request, p)
+async def force_refresh(request: Request):
+    gauth.admin_check(request)
     _kb["ts"] = 0
     kb = refresh_kb()
     return {"ok": True, "entries": kb.count("\n-")}
@@ -391,8 +392,8 @@ async def widget_js():
 
 # ─── ADMIN ────────────────────────────────────────────────────────────
 
-def auth(request: Request, p: str = Query("")):
-    return hd.admin_check(request, p)
+def auth(request: Request):
+    return gauth.admin_check(request)
 
 
 @app.get("/admin/api")
@@ -411,7 +412,10 @@ async def admin_api(_=Depends(auth), days: int = Query(7), flagged_only: bool = 
 
 
 @app.get("/admin", response_class=HTMLResponse)
-async def admin(_=Depends(auth)):
+async def admin(request: Request):
+    denied = gauth.denied_page(request)
+    if denied:
+        return denied
     sheet_url = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}" if SHEET_ID else ""
     return HTMLResponse(ADMIN_HTML.replace("__SHEET_URL__", sheet_url).replace("__BOT_NAME__", BOT["name"]), headers=hd.ADMIN_HEADERS)
 
@@ -464,13 +468,13 @@ body{font-family:'DM Sans',sans-serif;background:#0a0a0a;color:#e8e8e8;min-heigh
 <button onclick="csv()">📥 CSV</button></div>
 <div class="stats" id="ss"></div><div class="logs" id="ll"></div>
 <script>
-const P=new URLSearchParams(location.search).get('p');let D=[],fo=false;
+let D=[],fo=false;
 const FL={cs:'🇨🇿',en:'🇬🇧',de:'🇩🇪',es:'🇪🇸',fr:'🇫🇷',it:'🇮🇹',ja:'🇯🇵',ko:'🇰🇷',zh:'🇨🇳',uk:'🇺🇦',pl:'🇵🇱'};
 const SL={widget:'Web',tablet:'iPad',qr:'QR'},SC={widget:'sw',tablet:'st',qr:'sq'};
 if(!document.getElementById('sl').href.includes('__SHEET'))document.getElementById('bn').style.display='block';
 async function ld(d){document.querySelectorAll('.ctrl button[id^=b]').forEach(b=>b.classList.remove('on'));
 let b=document.getElementById('b'+d);if(b)b.classList.add('on');
-try{let r=await fetch('/admin/api?p='+encodeURIComponent(P)+'&days='+d);D=await r.json();af()}catch(e){document.getElementById('ll').innerHTML='<div class="empty">Error</div>'}}
+try{let r=await fetch('admin/api?days='+d);D=await r.json();af()}catch(e){document.getElementById('ll').innerHTML='<div class="empty">Error</div>'}}
 function tf(){fo=!fo;document.getElementById('bf').classList.toggle('on',fo);af()}
 function af(){let f=D,lv=document.getElementById('lf').value,sv=document.getElementById('sf').value;
 if(fo)f=f.filter(e=>e.flagged);if(lv)f=f.filter(e=>e.lang===lv);if(sv)f=f.filter(e=>e.src===sv);rs(f);rl(f)}
@@ -486,7 +490,7 @@ function eh(s){let d=document.createElement('div');d.textContent=s||'';return d.
 function csv(){let r=[['ts','session','lang','source','flagged','question','answer']];
 D.forEach(e=>r.push([e.ts,e.sid,e.lang,e.src,e.flagged?'YES':'','"'+(e.q||'').replace(/"/g,'""')+'"','"'+(e.a||'').replace(/"/g,'""')+'"']));
 let b=new Blob([r.map(r=>r.join(',')).join('\\n')],{type:'text/csv'}),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='chatbot-logs.csv';a.click()}
-async function rkb(){try{let r=await fetch('/kb/refresh?p='+encodeURIComponent(P),{method:'POST'});let d=await r.json();alert('KB refreshed! '+d.entries+' entries.')}catch(e){alert('Failed: '+e)}}
+async function rkb(){try{let r=await fetch('kb/refresh',{method:'POST'});let d=await r.json();alert('KB refreshed! '+d.entries+' entries.')}catch(e){alert('Failed: '+e)}}
 ld(7);
 </script></body></html>"""
 

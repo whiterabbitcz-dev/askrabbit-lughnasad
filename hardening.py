@@ -2,8 +2,7 @@
 Bezpečnostní pojistky chatbota (sdílené v šabloně wr-chatbot-template a ve všech jejích kopiích).
 
 Co to dělá (vše přes proměnné prostředí, výchozí hodnoty jsou bezpečné a nic nerozbijí):
-  - ADMIN_PASSWORD prázdné = admin vypnutý (žádné výchozí heslo), porovnání v konstantním čase, limit špatných pokusů,
-    klíč jde i hlavičkou X-Admin-Key (v adrese ho hosting zapisuje do přístupových záznamů)
+  - admin jen přes přihlášení Google (gauth.py), žádné heslo; nenastavené přihlášení = admin zamčený (403)
   - IP návštěvníka: X-Forwarded-For se bere zprava (TRUSTED_PROXY_HOPS, výchozí 1 = jedna proxy před službou),
     nebo X-Visitor-Ip od vlastní proxy webu se správným X-Proxy-Key (PROXY_KEY)
   - limity: na IP za minutu (RATE_LIMIT), celkem za minutu (GLOBAL_RATE_LIMIT), celkem za den (DAILY_MAX_REQUESTS)
@@ -27,7 +26,6 @@ from urllib.parse import urlparse
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 PROXY_KEY = os.getenv("PROXY_KEY", "")
 TRUSTED_HOPS = int(os.getenv("TRUSTED_PROXY_HOPS", "1"))
 GLOBAL_RATE_LIMIT = int(os.getenv("GLOBAL_RATE_LIMIT", "120"))
@@ -36,11 +34,10 @@ MAX_MESSAGES = int(os.getenv("MAX_MESSAGES", "30"))
 MAX_USER_CHARS = int(os.getenv("MAX_USER_CHARS", "2000"))
 MAX_ASSISTANT_CHARS = 6000
 LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", "90"))
-LOG_SALT = os.getenv("LOG_SALT", "") or os.getenv("ADMIN_PASSWORD", "") or "wr-chatbot"
+LOG_SALT = os.getenv("LOG_SALT", "") or os.getenv("SESSION_SECRET", "") or "wr-chatbot"
 
 _lock = threading.Lock()
 _hits: dict[str, list[float]] = {}
-_admin_fails: dict[str, list[float]] = {}
 _day = {"d": "", "n": 0}
 
 
@@ -116,37 +113,7 @@ def enforce_limits(request: Request, ip_limit: int) -> str:
 
 
 # ─── admin ────────────────────────────────────────────────────────────
-
-def _fails_ok(ip: str) -> bool:
-    now = time.time()
-    with _lock:
-        f = [t for t in _admin_fails.get(ip, []) if now - t < 900]
-        _admin_fails[ip] = f
-        return len(f) < 10
-
-
-def admin_key_ok(key: str, ip: str) -> bool:
-    """Konstantní porovnání s ADMIN_PASSWORD; prázdné heslo = admin vypnutý; 10 špatných pokusů / 15 min z IP = zámek."""
-    if not ADMIN_PASSWORD or not key:
-        return False
-    if not _fails_ok(ip):
-        return False
-    if hmac.compare_digest(key.encode(), ADMIN_PASSWORD.encode()):
-        return True
-    with _lock:
-        _admin_fails.setdefault(ip, []).append(time.time())
-    return False
-
-
-def admin_check(request: Request, p: str = "") -> bool:
-    """Admin přes hlavičku X-Admin-Key, nebo (zpětná kompatibilita admin stránky) ?p=. Jinak 403."""
-    if not ADMIN_PASSWORD:
-        raise HTTPException(404)
-    key = request.headers.get("x-admin-key", "") or p
-    if not admin_key_ok(key, client_ip(request)):
-        raise HTTPException(403)
-    return True
-
+# Přístup do adminu řeší gauth.py (přihlášení přes Google), žádné heslo.
 
 ADMIN_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow"}
 
