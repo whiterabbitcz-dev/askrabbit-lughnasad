@@ -8,6 +8,7 @@ Bezi: pri startu, pak 1x denne (viz server.py), on-demand POST /kb/sync.
 """
 
 import urllib.request
+import urllib.parse
 import json
 
 EXPORT_URL = "https://www.lughnasad.cz/wp-json/lughnasad/v1/chatbot-export"
@@ -17,7 +18,18 @@ DEN_LABEL = {"patek": "Pátek 31. 7.", "sobota": "Sobota 1. 8."}
 POI_TYP = {"station": "stanoviště", "booth": "stánek", "service": "služba"}
 
 
+def _allowed_override(url: str) -> None:
+    """Přepsání adresy exportu (POST /kb/sync?url=) smí mířit jen na https adresu webu festivalu nebo náhled na Vercelu."""
+    p = urllib.parse.urlparse(url)
+    default_host = (urllib.parse.urlparse(EXPORT_URL).hostname or "").lower()
+    host = (p.hostname or "").lower()
+    if p.scheme != "https" or not host or not (host.removeprefix("www.") == default_host.removeprefix("www.") or host.endswith(".vercel.app")):
+        raise ValueError("url override not allowed")
+
+
 def fetch_export(url: str = EXPORT_URL) -> dict:
+    if url != EXPORT_URL:
+        _allowed_override(url)
     with urllib.request.urlopen(url, timeout=30) as r:
         return json.loads(r.read().decode("utf-8"))
 

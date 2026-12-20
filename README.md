@@ -86,7 +86,9 @@ Create a sheet with two tabs:
 | `ANTHROPIC_API_KEY` | `sk-ant-...` |
 | `GOOGLE_SHEET_ID` | Sheet ID from URL |
 | `GOOGLE_SA_JSON_CONTENT` | Entire JSON key file content |
-| `ADMIN_PASSWORD` | Your admin password |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | OAuth Web client (see Přihlášení do adminu) |
+| `SESSION_SECRET` | Random 32+ bytes, signs the admin cookie |
+| `ADMIN_EMAILS` | Comma separated admin e-mails |
 
 ### 4. WordPress Integration
 
@@ -104,9 +106,9 @@ Done. The widget auto-loads branding from the bot's config.
 |---|---|
 | `/` | Fullscreen chat (for QR codes + iPad kiosk) |
 | `/widget.js` | WordPress/website embed script |
-| `/admin?p=PASSWORD` | Admin dashboard with logs + stats |
+| `/admin` (Google sign-in) | Admin dashboard with logs + stats |
 | `/health` | Health check (API + Sheets status) |
-| `/kb/refresh?p=PASSWORD` | Force KB refresh from Sheet |
+| `/kb/refresh` (POST, Google sign-in) | Force KB refresh from Sheet |
 | `/config.js` | Client config as JS (used by frontend) |
 
 ## Costs
@@ -117,3 +119,35 @@ Done. The widget auto-loads branding from the bot's config.
 | Google Sheets API | Free |
 | Google Cloud (SA) | Free |
 | Railway | Starter free / $5/mo production |
+
+## Bezpečnost (hardening.py)
+
+Sdílené pojistky chatbota jsou v `hardening.py` (stejný soubor ve všech kopiích šablony). Nastavují se proměnnými
+prostředí, výchozí hodnoty jsou bezpečné:
+
+| Proměnná | Výchozí | Význam |
+|---|---|---|
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `ADMIN_EMAILS` | chybí | Admin přes Google, viz sekce Přihlášení do adminu. Chybí-li cokoli, `/admin`, `/admin/api` a `/kb/*` vrací 403. |
+| `RATE_LIMIT` | 15 | Zpráv za minutu z jedné IP. |
+| `GLOBAL_RATE_LIMIT` | 120 | Zpráv za minutu celkem. |
+| `DAILY_MAX_REQUESTS` | 3000 | Zpráv za den celkem (strop nákladů na API), po něm 503 do půlnoci UTC. |
+| `MAX_MESSAGES` / `MAX_USER_CHARS` | 30 / 2000 | Délka historie a zprávy tazatele. Jiné role než user/assistant a ne-textový obsah se zahodí. |
+| `TRUSTED_PROXY_HOPS` | 1 | Kolik proxy před službou. IP se bere z `X-Forwarded-For` zprava (hodnotu od klienta nelze podvrhnout). 0 = jen adresa spojení. |
+| `PROXY_KEY` | prázdné | Volitelně: server webu pošle `X-Proxy-Key` a `X-Visitor-Ip`, limit pak běží na návštěvníka, ne na server webu. |
+| `ALLOWED_ORIGINS` | `website_url` z config.json | CORS, čárkou oddělené originy. Widget běží v iframe na adrese bota a CORS nepotřebuje. |
+| `LOG_RETENTION_DAYS` / `LOG_SALT` | 90 / SESSION_SECRET | Mazání starých logů a sůl otisku IP. |
+
+Limity žijí v paměti procesu: služba musí běžet jako dlouhodobý kontejner (Railway / Docker), ne serverless.
+
+## Přihlášení do adminu (Google)
+
+`/admin`, `/admin/api`, `/kb/refresh` a `/kb/sync` jsou za přihlášením přes Google (`gauth.py`, OIDC code flow s PKCE,
+podpis id_tokenu se ověřuje proti Google JWKS). Pustí se jen e-maily z `ADMIN_EMAILS` (čárkou, přesná shoda, bez domény).
+`ADMIN_EMAILS` je povinné (v tomto veřejném repu nejsou žádné výchozí účty), bez něj je admin zamčený. Relace je podepsaná cookie na 12 hodin. Žádné heslo, žádný Basic Auth, strojový přístup klíčem (`X-Admin-Key`) už neexistuje.
+
+Nastavení (jeden OAuth client pro všechny boty):
+1. Google Cloud, APIs and Services, Credentials: OAuth client typu Web application.
+2. Authorised redirect URI pro tohoto bota: `https://<adresa bota>/auth/google/callback`.
+3. V prostředí služby: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET` (náhodných 32+ bajtů), `ADMIN_EMAILS`.
+
+Dokud to není nastavené, admin je zamčený (403). Je to záměr. Veřejný chat se tím nemění.

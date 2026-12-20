@@ -23,6 +23,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+import hardening as hd
+import gauth
 import asyncio
 
 import anthropic
@@ -47,7 +49,6 @@ DISCLAIMER = CFG["disclaimer"]
 # ─── ENV VARS ─────────────────────────────────────────────────────────
 
 API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin2026")
 SHEET_ID = os.getenv("GOOGLE_SHEET_ID", "")
 SA_PATH = os.getenv("GOOGLE_SA_JSON", "service-account.json")
 SA_CONTENT = os.getenv("GOOGLE_SA_JSON_CONTENT", "")
@@ -141,10 +142,10 @@ def log_unanswered_sheet(lang, source, question, bot_reply):
         src_map = {"widget": "🌐 Web", "tablet": "📱 iPad", "qr": "📷 QR"}
         ws.append_row([
             datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
-            lang_map.get(lang, lang),
-            src_map.get(source, source),
-            question,
-            bot_reply[:200],
+            hd.sheet_safe(lang_map.get(lang, lang)),
+            hd.sheet_safe(src_map.get(source, source)),
+            hd.sheet_safe(question),
+            hd.sheet_safe(bot_reply[:200]),
             "",
             "Nový",
             "FALSE",
@@ -200,35 +201,27 @@ def log_local(sid, lang, source, q, a, ip, flagged):
         fh.write(json.dumps({
             "ts": datetime.now(timezone.utc).isoformat(),
             "sid": sid, "lang": lang, "src": source,
-            "ip": hashlib.sha256(ip.encode()).hexdigest()[:12],
+            "ip": hashlib.sha256((hd.LOG_SALT + ip).encode()).hexdigest()[:12],
             "q": q, "a": a, "flagged": flagged,
         }, ensure_ascii=False) + "\n")
 
 
 # ─── RATE LIMITER ─────────────────────────────────────────────────────
 
-_rl: dict[str, list[float]] = {}
-
-
-def rate_ok(ip: str) -> bool:
-    now = time.time()
-    _rl.setdefault(ip, [])
-    _rl[ip] = [t for t in _rl[ip] if now - t < 60]
-    if len(_rl[ip]) >= RATE_LIMIT:
-        return False
-    _rl[ip].append(now)
-    return True
+# Limity (na IP, celkem za minutu, celkem za den) jsou v hardening.py.
 
 
 # ─── APP ──────────────────────────────────────────────────────────────
 
-app = FastAPI(title=f"{BOT['name']} API")
+app = FastAPI(title=f"{BOT['name']} API", docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(gauth.router)
+app.middleware("http")(hd.body_limit)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=hd.allowed_origins(CFG),  # web klienta (website_url) nebo ALLOWED_ORIGINS
     allow_methods=["POST", "GET", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type"],
 )
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -268,6 +261,7 @@ async def daily_kb_sync():
 
 @app.on_event("startup")
 async def startup():
+    hd.start_retention(LOG_DIR)
     try:
         run_kb_sync()
     except Exception as e:
@@ -290,14 +284,15 @@ async def health():
 
 @app.post("/chat", response_model=ChatRes)
 async def chat(req: ChatReq, request: Request):
-    ip = request.client.host if request.client else "x"
-    if not rate_ok(ip):
-        raise HTTPException(429, "Too many requests")
+    ip = hd.enforce_limits(request, RATE_LIMIT)
+    msgs_in = hd.clean_messages(req.messages)
+    lang = hd.clean_lang(req.language, LANGUAGES)
+    source = hd.clean_token(req.source)
     if not llm:
         raise HTTPException(500, "API not configured")
 
-    sid = req.session_id or uuid.uuid4().hex[:8]
-    user_msg = req.messages[-1]["content"] if req.messages else ""
+    sid = hd.clean_sid(req.session_id) or uuid.uuid4().hex[:8]
+    user_msg = msgs_in[-1]["content"]
 
     try:
         resp = llm.messages.create(
@@ -311,10 +306,10 @@ async def chat(req: ChatReq, request: Request):
             cache_control={"type": "ephemeral"},
             system=[{
                 "type": "text",
-                "text": build_system_prompt(req.language),
+                "text": build_system_prompt(lang),
                 "cache_control": {"type": "ephemeral"},
             }],
-            messages=req.messages,
+            messages=msgs_in,
         )
         reply = next((b.text for b in resp.content if b.type == "text"), "")
         u = resp.usage
@@ -329,11 +324,11 @@ async def chat(req: ChatReq, request: Request):
         raise HTTPException(502, "Chat unavailable")
 
     flagged = is_unknown(reply)
-    log_local(sid, req.language, req.source, user_msg, reply, ip, flagged)
+    log_local(sid, lang, source, user_msg, reply, ip, flagged)
 
     if flagged:
         try:
-            log_unanswered_sheet(req.language, req.source, user_msg, reply)
+            log_unanswered_sheet(lang, source, user_msg, reply)
         except Exception:
             pass
 
@@ -341,9 +336,8 @@ async def chat(req: ChatReq, request: Request):
 
 
 @app.post("/kb/sync")
-async def force_sync(p: str = Query(...)):
-    if p != ADMIN_PASSWORD:
-        raise HTTPException(403)
+async def force_sync(request: Request):
+    gauth.admin_check(request)
     try:
         n = await asyncio.to_thread(run_kb_sync)
     except Exception as e:
@@ -353,9 +347,8 @@ async def force_sync(p: str = Query(...)):
 
 
 @app.post("/kb/refresh")
-async def force_refresh(p: str = Query(...)):
-    if p != ADMIN_PASSWORD:
-        raise HTTPException(403)
+async def force_refresh(request: Request):
+    gauth.admin_check(request)
     _kb["ts"] = 0
     kb = refresh_kb()
     return {"ok": True, "entries": kb.count("\n-")}
@@ -399,10 +392,8 @@ async def widget_js():
 
 # ─── ADMIN ────────────────────────────────────────────────────────────
 
-def auth(p: str = Query(...)):
-    if p != ADMIN_PASSWORD:
-        raise HTTPException(403)
-    return True
+def auth(request: Request):
+    return gauth.admin_check(request)
 
 
 @app.get("/admin/api")
@@ -421,9 +412,12 @@ async def admin_api(_=Depends(auth), days: int = Query(7), flagged_only: bool = 
 
 
 @app.get("/admin", response_class=HTMLResponse)
-async def admin(_=Depends(auth)):
+async def admin(request: Request):
+    denied = gauth.denied_page(request)
+    if denied:
+        return denied
     sheet_url = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}" if SHEET_ID else ""
-    return ADMIN_HTML.replace("__SHEET_URL__", sheet_url).replace("__BOT_NAME__", BOT["name"])
+    return HTMLResponse(ADMIN_HTML.replace("__SHEET_URL__", sheet_url).replace("__BOT_NAME__", BOT["name"]), headers=hd.ADMIN_HEADERS)
 
 
 # ─── ADMIN HTML ───────────────────────────────────────────────────────
@@ -474,13 +468,13 @@ body{font-family:'DM Sans',sans-serif;background:#0a0a0a;color:#e8e8e8;min-heigh
 <button onclick="csv()">📥 CSV</button></div>
 <div class="stats" id="ss"></div><div class="logs" id="ll"></div>
 <script>
-const P=new URLSearchParams(location.search).get('p');let D=[],fo=false;
+let D=[],fo=false;
 const FL={cs:'🇨🇿',en:'🇬🇧',de:'🇩🇪',es:'🇪🇸',fr:'🇫🇷',it:'🇮🇹',ja:'🇯🇵',ko:'🇰🇷',zh:'🇨🇳',uk:'🇺🇦',pl:'🇵🇱'};
 const SL={widget:'Web',tablet:'iPad',qr:'QR'},SC={widget:'sw',tablet:'st',qr:'sq'};
 if(!document.getElementById('sl').href.includes('__SHEET'))document.getElementById('bn').style.display='block';
 async function ld(d){document.querySelectorAll('.ctrl button[id^=b]').forEach(b=>b.classList.remove('on'));
 let b=document.getElementById('b'+d);if(b)b.classList.add('on');
-try{let r=await fetch('/admin/api?p='+encodeURIComponent(P)+'&days='+d);D=await r.json();af()}catch(e){document.getElementById('ll').innerHTML='<div class="empty">Error</div>'}}
+try{let r=await fetch('admin/api?days='+d);D=await r.json();af()}catch(e){document.getElementById('ll').innerHTML='<div class="empty">Error</div>'}}
 function tf(){fo=!fo;document.getElementById('bf').classList.toggle('on',fo);af()}
 function af(){let f=D,lv=document.getElementById('lf').value,sv=document.getElementById('sf').value;
 if(fo)f=f.filter(e=>e.flagged);if(lv)f=f.filter(e=>e.lang===lv);if(sv)f=f.filter(e=>e.src===sv);rs(f);rl(f)}
@@ -496,7 +490,7 @@ function eh(s){let d=document.createElement('div');d.textContent=s||'';return d.
 function csv(){let r=[['ts','session','lang','source','flagged','question','answer']];
 D.forEach(e=>r.push([e.ts,e.sid,e.lang,e.src,e.flagged?'YES':'','"'+(e.q||'').replace(/"/g,'""')+'"','"'+(e.a||'').replace(/"/g,'""')+'"']));
 let b=new Blob([r.map(r=>r.join(',')).join('\\n')],{type:'text/csv'}),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='chatbot-logs.csv';a.click()}
-async function rkb(){try{let r=await fetch('/kb/refresh?p='+encodeURIComponent(P),{method:'POST'});let d=await r.json();alert('KB refreshed! '+d.entries+' entries.')}catch(e){alert('Failed: '+e)}}
+async function rkb(){try{let r=await fetch('kb/refresh',{method:'POST'});let d=await r.json();alert('KB refreshed! '+d.entries+' entries.')}catch(e){alert('Failed: '+e)}}
 ld(7);
 </script></body></html>"""
 

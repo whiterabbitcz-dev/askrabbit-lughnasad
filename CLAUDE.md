@@ -31,7 +31,7 @@ System prompt žije v `config.json` (ne natvrdo v kódu), ať ho mohu editovat b
 - `config.json` = branding (barvy, font, logo, jazyky, system prompt) — čte se přes `/config.js` endpoint, žádný build
 - Knowledge base = Google Sheet, auto-refresh každých 5 minut (`KB_REFRESH_SECONDS=300`)
 - Sloupce KB: A = kategorie, B = obsah
-- `/admin?p=PASSWORD` dashboard s logy + tlačítko Refresh KB
+- `/admin` dashboard (Google sign-in) s logy + tlačítko Refresh KB
 - **Unanswered loop**: když odpověď obsahuje markery z `UNKNOWN_MARKERS` (server.py ~ř. 170), zapíše dotaz do tabu "Unanswered" ve stejném Sheetu
 - Rate limit: in-memory (stačí 1 instance)
 
@@ -42,8 +42,8 @@ System prompt žije v `config.json` (ne natvrdo v kódu), ať ho mohu editovat b
 - `GET /config.js` — branding do frontendu
 - `POST /chat` — hlavní chat endpoint
 - `GET /health` — {api, sheets, kb_entries}
-- `GET /admin?p=...` — dashboard
-- `POST /kb/refresh?p=...` — force refresh KB
+- `GET /admin` (Google sign-in) — dashboard
+- `POST /kb/refresh` (Google sign-in) — force refresh KB
 
 ---
 
@@ -52,7 +52,7 @@ System prompt žije v `config.json` (ne natvrdo v kódu), ať ho mohu editovat b
 - **Railway projekt**: `askrabbit-lughnasad-production` (nový, ne sdílený s BeerBotem)
 - **Anthropic workspace**: `askrabbit-lughnasad-production` (nový, kvůli samostatnému billingu)
 - **Google Sheet**: nový, sdílet s existujícím service accountem `beerbot-sheets@wr-chatbots-...iam.gserviceaccount.com` (SA je sdílený mezi klienty, nedělat nový)
-- **Env vars na Railway**: `ANTHROPIC_API_KEY`, `GOOGLE_SHEET_ID`, `GOOGLE_SA_JSON_CONTENT`, `ADMIN_PASSWORD`
+- **Env vars na Railway**: `ANTHROPIC_API_KEY`, `GOOGLE_SHEET_ID`, `GOOGLE_SA_JSON_CONTENT`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `ADMIN_EMAILS`
 - **Auto-deploy**: push na `main` → Railway redeploy
 
 ## UI v embedu u klienta
